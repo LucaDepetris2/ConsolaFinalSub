@@ -122,12 +122,19 @@
   // Módulo actualmente seleccionado.
   let currentModule = "";
 
-  // Índice del grupo que está siendo editado. Si es null se crea un
-  // grupo nuevo.
-  let editingGroupIndex = null;
+  // Ruta del grupo que está siendo editado. Si es null se crea un
+  // grupo nuevo. Las rutas son arrays de índices que permiten
+  // identificar grupos anidados (subgrupos).
+  let editingGroupPath = null;
+  // Ruta del grupo padre cuando se está creando un subgrupo. Si es null
+  // la creación corresponde a un grupo de primer nivel.
+  let parentGroupPath = null;
+  // Ruta del grupo sobre el que se abrió el menú contextual.
+  let contextTargetPath = null;
 
-  // Índice del grupo sobre el que se abrió el menú contextual.
-  let contextTargetIndex = null;
+  // Las siguientes variables se han reemplazado por rutas para soportar
+  // grupos anidados. Eliminar variables antiguas editingGroupIndex y
+  // contextTargetIndex.
 
   /**
    * Guarda los grupos en localStorage para que persistan entre
@@ -147,9 +154,26 @@
    */
   function loadGroups() {
     try {
-      const stored = localStorage.getItem("misGrupos");
+    const stored = localStorage.getItem("misGrupos");
       if (stored) {
         misGrupos = JSON.parse(stored);
+        // Aseguramos compatibilidad hacia atrás añadiendo la
+        // propiedad subgroups a cada grupo si no existe. También
+        // aseguramos que items exista.
+        const ensureSubgroups = (arr) => {
+          arr.forEach((g) => {
+            if (!Array.isArray(g.items)) {
+              g.items = g.items ? g.items : [];
+            }
+            if (!Array.isArray(g.subgroups)) {
+              g.subgroups = [];
+            }
+            if (g.subgroups && g.subgroups.length) {
+              ensureSubgroups(g.subgroups);
+            }
+          });
+        };
+        ensureSubgroups(misGrupos);
       }
     } catch (e) {
       console.warn("No se pudieron cargar grupos de localStorage", e);
@@ -402,7 +426,7 @@
    * mensaje de “No hay grupos creados” cuando la lista está vacía.
    */
   function renderGroups(container, hideEmptyMessage = false) {
-    if (misGrupos.length === 0) {
+    if (!misGrupos || misGrupos.length === 0) {
       if (!hideEmptyMessage) {
         const p = document.createElement("p");
         p.textContent = "No hay grupos creados.";
@@ -410,55 +434,68 @@
       }
       return;
     }
-    // Ordenar los grupos alfabéticamente pero manteniendo su índice original
-    const groupsSorted = misGrupos
-      .map((g, idx) => ({ group: g, originalIndex: idx }))
-      .sort((a, b) =>
-        a.group.name.localeCompare(b.group.name, "es", { sensitivity: "base" })
-      );
     const ul = document.createElement("ul");
     ul.className = "menu-list";
-    groupsSorted.forEach(({ group, originalIndex }) => {
-      const liGroup = document.createElement("li");
-      liGroup.className = "menu-item";
-      // Guardamos el índice original para identificar el grupo en misGrupos
-      liGroup.dataset.groupIndex = originalIndex;
-      const toggle = document.createElement("span");
-      toggle.className = "toggle-icon";
-      toggle.textContent = "+";
-      const label = document.createElement("span");
-      label.className = "label";
-      label.textContent = group.name;
-      liGroup.appendChild(toggle);
-      liGroup.appendChild(label);
-      const subUl = document.createElement("ul");
-      subUl.className = "submenu";
-      // Ordenar elementos del grupo alfabéticamente
-      const itemsSorted = [...group.items].sort((a, b) =>
-        a.label.localeCompare(b.label, "es", { sensitivity: "base" })
-      );
-      itemsSorted.forEach((item) => {
-        const liItem = document.createElement("li");
-        liItem.className = "final-item";
-        liItem.textContent = `${item.label} (${item.module})`;
-        subUl.appendChild(liItem);
-      });
-      liGroup.appendChild(subUl);
-      liGroup.addEventListener("click", function (e) {
-        if (e.target === toggle || e.target === label) {
-          e.stopPropagation();
-          const expanded = liGroup.classList.toggle("expanded");
-          toggle.textContent = expanded ? "-" : "+";
+    // Función recursiva para renderizar grupos y subgrupos
+    function renderGroupList(groupsArray, parentUl, parentPath) {
+      // Ordenamos alfabéticamente por nombre
+      const sorted = groupsArray
+        .map((g, idx) => ({ group: g, index: idx }))
+        .sort((a, b) =>
+          a.group.name.localeCompare(b.group.name, "es", { sensitivity: "base" })
+        );
+      sorted.forEach(({ group, index }) => {
+        const li = document.createElement("li");
+        li.className = "menu-item";
+        const currentPath = parentPath.concat(index);
+        li.dataset.groupPath = currentPath.join(",");
+        // Toggle para expandir/cerrar
+        const toggle = document.createElement("span");
+        toggle.className = "toggle-icon";
+        toggle.textContent = "+";
+        // Etiqueta con el nombre del grupo
+        const label = document.createElement("span");
+        label.className = "label";
+        label.textContent = group.name;
+        li.appendChild(toggle);
+        li.appendChild(label);
+        // Contenedor para los elementos y subgrupos
+        const subUl = document.createElement("ul");
+        subUl.className = "submenu";
+        // Renderizar elementos finales del grupo
+        const itemsSorted = [...group.items].sort((a, b) =>
+          a.label.localeCompare(b.label, "es", { sensitivity: "base" })
+        );
+        itemsSorted.forEach((item) => {
+          const liItem = document.createElement("li");
+          liItem.className = "final-item";
+          liItem.textContent = `${item.label} (${item.module})`;
+          subUl.appendChild(liItem);
+        });
+        // Renderizar subgrupos de forma recursiva
+        if (group.subgroups && group.subgroups.length > 0) {
+          renderGroupList(group.subgroups, subUl, currentPath);
         }
+        li.appendChild(subUl);
+        // Eventos para expandir/cerrar
+        li.addEventListener("click", function (e) {
+          if (e.target === toggle || e.target === label) {
+            e.stopPropagation();
+            const expanded = li.classList.toggle("expanded");
+            toggle.textContent = expanded ? "-" : "+";
+          }
+        });
+        // Menú contextual para grupos y subgrupos
+        li.addEventListener("contextmenu", function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          const path = currentPath;
+          showContextMenu(e.pageX, e.pageY, path);
+        });
+        parentUl.appendChild(li);
       });
-      // Menú contextual solo para grupos creados por el usuario
-      liGroup.addEventListener("contextmenu", function (e) {
-        e.preventDefault();
-        e.stopPropagation();
-        showContextMenu(e.pageX, e.pageY, parseInt(liGroup.dataset.groupIndex, 10));
-      });
-      ul.appendChild(liGroup);
-    });
+    }
+    renderGroupList(misGrupos, ul, []);
     container.appendChild(ul);
   }
 
@@ -468,9 +505,10 @@
    * @param {number} y Posición vertical en la página
    * @param {number} index Índice del grupo dentro de misGrupos
    */
-  function showContextMenu(x, y, index) {
+  function showContextMenu(x, y, path) {
     const menu = document.getElementById("group-context-menu");
-    contextTargetIndex = index;
+    // Guardamos la ruta completa del grupo seleccionado para el menú
+    contextTargetPath = Array.isArray(path) ? path : [path];
     menu.style.left = `${x}px`;
     menu.style.top = `${y}px`;
     menu.hidden = false;
@@ -482,19 +520,53 @@
   function hideContextMenu() {
     const menu = document.getElementById("group-context-menu");
     menu.hidden = true;
-    contextTargetIndex = null;
+    contextTargetPath = null;
   }
 
   /**
    * Elimina un grupo por índice.
    * @param {number} index
    */
-  function deleteGroup(index) {
-    if (index != null && index >= 0 && index < misGrupos.length) {
-      misGrupos.splice(index, 1);
-      saveGroups();
-      renderModule();
+  function deleteGroup(path) {
+    // Elimina un grupo o subgrupo según la ruta suministrada.
+    if (path == null) return;
+    // Convertir cadena a array si es necesario
+    let targetPath;
+    if (Array.isArray(path)) {
+      targetPath = path.map((n) => parseInt(n, 10));
+    } else if (typeof path === "string") {
+      targetPath = path.split(",").map((n) => parseInt(n, 10));
+    } else {
+      targetPath = [parseInt(path, 10)];
     }
+    if (targetPath.length === 0) return;
+    // Si solo hay un nivel, eliminamos del array principal
+    if (targetPath.length === 1) {
+      const idx = targetPath[0];
+      if (idx >= 0 && idx < misGrupos.length) {
+        misGrupos.splice(idx, 1);
+      }
+    } else {
+      // Navegar hasta el padre del grupo
+      let arr = misGrupos;
+      for (let i = 0; i < targetPath.length - 1; i++) {
+        const iPart = targetPath[i];
+        if (!arr[iPart] || !Array.isArray(arr[iPart].subgroups)) {
+          return;
+        }
+        if (i === targetPath.length - 2) {
+          // padre encontrado
+          const idxToDelete = targetPath[i + 1];
+          if (idxToDelete >= 0 && idxToDelete < arr[iPart].subgroups.length) {
+            arr[iPart].subgroups.splice(idxToDelete, 1);
+          }
+        } else {
+          arr = arr[iPart].subgroups;
+        }
+      }
+    }
+    saveGroups();
+    renderModule();
   }
 
   /**
@@ -504,18 +576,42 @@
    * selecciona los elementos del grupo.
    * @param {number|null} editingIndex
    */
-  function openGroupModal(editingIndex = null) {
+  function openGroupModal(editingPath = null, parentPath = null) {
     const modal = document.getElementById("group-modal");
     const form = document.getElementById("group-form");
     form.innerHTML = "";
-    // Configurar modo edición
-    editingGroupIndex = editingIndex;
+    // Configurar modo edición y creación de subgrupos
+    editingGroupPath = null;
+    parentGroupPath = null;
     let editingGroup = null;
-    if (editingIndex !== null && editingIndex >= 0 && editingIndex < misGrupos.length) {
-      editingGroup = misGrupos[editingIndex];
-      document.getElementById("group-name").value = editingGroup.name;
+    // Determinar si estamos editando un grupo/subgrupo
+    if (editingPath !== null && editingPath !== undefined) {
+      // Convertir cadena a array de índices
+      const pathArr = Array.isArray(editingPath)
+        ? editingPath.map((n) => parseInt(n, 10))
+        : typeof editingPath === "string"
+        ? editingPath.split(",").map((n) => parseInt(n, 10))
+        : [parseInt(editingPath, 10)];
+      editingGroupPath = pathArr;
+      // Obtener el grupo para precargar datos
+      editingGroup = getGroupByPath(pathArr);
+      if (editingGroup && editingGroup.name) {
+        document.getElementById("group-name").value = editingGroup.name;
+      } else {
+        document.getElementById("group-name").value = "";
+      }
     } else {
+      // Creación de nuevo grupo o subgrupo
       document.getElementById("group-name").value = "";
+      if (parentPath !== null && parentPath !== undefined) {
+        // Convertir cadena a array de índices
+        const pathArr = Array.isArray(parentPath)
+          ? parentPath.map((n) => parseInt(n, 10))
+          : typeof parentPath === "string"
+          ? parentPath.split(",").map((n) => parseInt(n, 10))
+          : [parseInt(parentPath, 10)];
+        parentGroupPath = pathArr;
+      }
     }
     // Generar campos de selección por módulo
     const finalItems = getAllFinalItems();
@@ -542,7 +638,10 @@
         // Si estamos editando, marcar los que pertenecen al grupo
         if (editingGroup) {
           const exists = editingGroup.items.some(
-            (gi) => gi.module === item.module && gi.label === item.label && gi.path.join("|") === item.path.join("|")
+            (gi) =>
+              gi.module === item.module &&
+              gi.label === item.label &&
+              gi.path.join("|") === item.path.join("|")
           );
           if (exists) {
             checkbox.checked = true;
@@ -577,8 +676,9 @@
   function closeGroupModal() {
     const modal = document.getElementById("group-modal");
     modal.hidden = true;
-    // limpiar índice de edición
-    editingGroupIndex = null;
+    // limpiar rutas de edición y padre
+    editingGroupPath = null;
+    parentGroupPath = null;
   }
 
   /**
@@ -633,6 +733,26 @@
   }
 
   /**
+   * Devuelve el grupo o subgrupo en una ruta determinada.
+   * @param {number[]} pathArr Array de índices que representan la ruta.
+   * @returns {Object|null}
+   */
+  function getGroupByPath(pathArr) {
+    if (!Array.isArray(pathArr) || pathArr.length === 0) return null;
+    let arr = misGrupos;
+    let group = null;
+    for (let i = 0; i < pathArr.length; i++) {
+      const idx = pathArr[i];
+      if (!arr || idx < 0 || idx >= arr.length) {
+        return null;
+      }
+      group = arr[idx];
+      arr = group.subgroups;
+    }
+    return group;
+  }
+
+  /**
    * Maneja el evento de guardar un nuevo grupo o actualizar uno
    * existente desde el modal. Valida el nombre y las opciones
    * seleccionadas.
@@ -653,7 +773,7 @@
       return;
     }
     // Construir la lista de elementos seleccionados
-    const items = selected.map((cb) => {
+    const itemsList = selected.map((cb) => {
       const path = cb.value.split("|");
       return {
         module: cb.dataset.module,
@@ -661,12 +781,25 @@
         label: cb.dataset.label,
       };
     });
-    if (editingGroupIndex !== null && editingGroupIndex >= 0 && editingGroupIndex < misGrupos.length) {
-      // Editar grupo existente
-      misGrupos[editingGroupIndex] = { name: groupName, items: items };
+    // Crear nuevo grupo o modificar existente
+    if (editingGroupPath !== null && editingGroupPath !== undefined) {
+      // Editar grupo o subgrupo existente
+      const targetGroup = getGroupByPath(editingGroupPath);
+      if (targetGroup) {
+        targetGroup.name = groupName;
+        targetGroup.items = itemsList;
+      }
     } else {
-      // Crear nuevo grupo
-      misGrupos.push({ name: groupName, items: items });
+      // Crear nuevo grupo o subgrupo
+      const newGroup = { name: groupName, items: itemsList, subgroups: [] };
+      if (parentGroupPath !== null && parentGroupPath !== undefined) {
+        const parentGroup = getGroupByPath(parentGroupPath);
+        if (parentGroup && Array.isArray(parentGroup.subgroups)) {
+          parentGroup.subgroups.push(newGroup);
+        }
+      } else {
+        misGrupos.push(newGroup);
+      }
     }
     saveGroups();
     closeGroupModal();
@@ -701,12 +834,16 @@
       if (option) {
         const action = option.dataset.action;
         if (action === "edit") {
-          if (contextTargetIndex != null) {
-            openGroupModal(contextTargetIndex);
+          if (contextTargetPath != null) {
+            openGroupModal(contextTargetPath);
           }
         } else if (action === "delete") {
-          if (contextTargetIndex != null) {
-            deleteGroup(contextTargetIndex);
+          if (contextTargetPath != null) {
+            deleteGroup(contextTargetPath);
+          }
+        } else if (action === "add-subgroup") {
+          if (contextTargetPath != null) {
+            openGroupModal(null, contextTargetPath);
           }
         }
         hideContextMenu();
